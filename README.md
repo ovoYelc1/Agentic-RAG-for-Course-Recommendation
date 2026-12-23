@@ -2,6 +2,8 @@
 
 **AI-powered Course Recommendation and Retrieval Service**
 
+> 想快速展示核心能力时，直接使用 [`mvp/`](mvp/README.md)：它包含一个 Vue 对话页、MySQL 示例课程、Chroma RAG、Redis 会话能力和 RabbitMQ 课程更新链路，不依赖原课堂系统的 Spring Boot 后端。
+
 ITCloud AI Service 是一个基于 Python 的课程问答与检索服务。它以 FastAPI 提供 HTTP/SSE 接口，通过 Agent 编排、课程 RAG 检索、会话记忆和缓存，为课程查询、课程推荐以及相关技术问答提供服务。
 
 本仓库是独立发布副本。在线服务运行时主要依赖 Chroma、Redis、RabbitMQ、OpenAI 兼容的 LLM API，以及本地 Hugging Face Embedding/Reranker 模型；在线请求不会直接连接业务 MySQL。
