@@ -3,17 +3,31 @@ import os
 from openai import AsyncOpenAI
 
 
-def _fallback(query: str, courses: list[dict]) -> str:
+def _fallback(query: str, courses: list[dict], intent: str = "course_recommend") -> str:
+    if intent == "refund_faq":
+        return "我目前没有接入平台的退款政策或订单系统，不能确认具体退款条件。请提供订单信息并联系平台人工客服核实。"
+    if intent == "definition" and any(term in query.lower() for term in ("rag", "检索增强生成")):
+        return (
+            "RAG 是“检索增强生成”：系统先从课程知识库中检索相关资料，再把资料交给模型组织回答。"
+            "这样回答能结合课程数据，减少凭空猜测。"
+        )
+    if intent == "generic":
+        return "我可以回答课程相关问题，也可以帮你推荐课程。你想了解哪个方向？"
     if not courses:
         return f"没有找到完全符合“{query}”的已发布课程。你可以放宽预算或换一个学习方向。"
     names = "、".join(course["title"] for course in courses[:3])
     return f"根据你的条件，我找到 {len(courses)} 门课程：{names}。下面的课程卡片列出了价格、难度和推荐理由。"
 
 
-async def answer(query: str, courses: list[dict], history: list[dict]) -> str:
+async def answer(
+    query: str,
+    courses: list[dict],
+    history: list[dict],
+    intent: str = "course_recommend",
+) -> str:
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
-        return _fallback(query, courses)
+        return _fallback(query, courses, intent)
     client = AsyncOpenAI(
         api_key=api_key,
         base_url=os.getenv("OPENAI_BASE_URL") or None,
@@ -26,8 +40,9 @@ async def answer(query: str, courses: list[dict], history: list[dict]) -> str:
         {
             "role": "system",
             "content": (
-                "你是 ITCloud 云课堂客服。只能依据给定课程上下文回答。"
-                "如果上下文为空，明确说没有符合条件的课程，不要推荐上下文外的课程。"
+                "你是 ITCloud 云课堂客服。"
+                "课程推荐问题只能依据给定课程上下文推荐；其它问题正常简洁回答。"
+                "没有接入退款政策或订单系统，不得编造退款条件。"
                 "回答简洁、友好，使用中文。"
             ),
         },
@@ -44,4 +59,4 @@ async def answer(query: str, courses: list[dict], history: list[dict]) -> str:
         max_tokens=500,
         timeout=30,
     )
-    return (response.choices[0].message.content or "").strip() or _fallback(query, courses)
+    return (response.choices[0].message.content or "").strip() or _fallback(query, courses, intent)

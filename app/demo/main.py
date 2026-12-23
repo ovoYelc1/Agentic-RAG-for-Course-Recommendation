@@ -58,6 +58,25 @@ def _filters(message: str) -> dict:
     return {"category": category, "level": level, "max_price": max_price}
 
 
+def _intent(message: str) -> str:
+    text = message.lower().strip()
+    if any(word in text for word in ("退款", "退费", "退课", "退钱")):
+        return "refund_faq"
+    if any(
+        phrase in text
+        for phrase in ("什么是", "什么叫", "是什么意思", "怎么理解", "解释一下", "介绍一下")
+    ):
+        return "definition"
+    if any(
+        word in text
+        for word in ("推荐", "找课程", "找一门", "有哪些课程", "有什么课程", "课程推荐")
+    ):
+        return "course_recommend"
+    if "课程" in text and any(word in text for word in ("学习", "想学", "适合", "有没有")):
+        return "course_recommend"
+    return "generic"
+
+
 async def _ready() -> None:
     await asyncio.to_thread(init_database)
     count = await asyncio.to_thread(rag.rebuild)
@@ -119,21 +138,28 @@ async def chat(
     client_id = request.client.host if request.client else "unknown"
     if not await check_rate_limit(client_id):
         raise HTTPException(status_code=429, detail="请求太频繁，请稍后再试")
-    filters = _filters(payload.message)
-    cache_key = f"{payload.message}|{filters}"
+    intent = _intent(payload.message)
+    filters = _filters(payload.message) if intent == "course_recommend" else {
+        "category": None,
+        "level": None,
+        "max_price": None,
+    }
+    cache_key = f"{intent}|{payload.message}|{filters}"
     cached = await get_cached(payload.session_id, cache_key)
     if cached:
         return cached
-    courses = await asyncio.to_thread(
-        rag.search,
-        payload.message,
-        filters["category"],
-        filters["level"],
-        filters["max_price"],
-        5,
-    )
+    courses = []
+    if intent == "course_recommend":
+        courses = await asyncio.to_thread(
+            rag.search,
+            payload.message,
+            filters["category"],
+            filters["level"],
+            filters["max_price"],
+            5,
+        )
     history = await get_history(payload.session_id)
-    text = await answer(payload.message, courses, history)
+    text = await answer(payload.message, courses, history, intent)
     result = {
         "answer": text,
         "courses": [
@@ -143,7 +169,7 @@ async def chat(
             }
             for course in courses
         ],
-        "intent": "course_recommend" if courses or filters["category"] else "generic",
+        "intent": intent,
         "filters": filters,
     }
     await append_history(payload.session_id, "user", payload.message)
@@ -165,20 +191,27 @@ async def chat_stream(
 
     async def events():
         try:
-            filters = _filters(payload.message)
-            cache_key = f"{payload.message}|{filters}"
+            intent = _intent(payload.message)
+            filters = _filters(payload.message) if intent == "course_recommend" else {
+                "category": None,
+                "level": None,
+                "max_price": None,
+            }
+            cache_key = f"{intent}|{payload.message}|{filters}"
             result = await get_cached(payload.session_id, cache_key)
             if not result:
-                courses = await asyncio.to_thread(
-                    rag.search,
-                    payload.message,
-                    filters["category"],
-                    filters["level"],
-                    filters["max_price"],
-                    5,
-                )
+                courses = []
+                if intent == "course_recommend":
+                    courses = await asyncio.to_thread(
+                        rag.search,
+                        payload.message,
+                        filters["category"],
+                        filters["level"],
+                        filters["max_price"],
+                        5,
+                    )
                 history = await get_history(payload.session_id)
-                text = await answer(payload.message, courses, history)
+                text = await answer(payload.message, courses, history, intent)
                 result = {
                     "answer": text,
                     "courses": [
@@ -188,7 +221,7 @@ async def chat_stream(
                         }
                         for course in courses
                     ],
-                    "intent": "course_recommend" if courses or filters["category"] else "generic",
+                    "intent": intent,
                     "filters": filters,
                 }
                 await append_history(payload.session_id, "user", payload.message)
