@@ -5,4 +5,5 @@ redis==5.0.8
 aio-pika==9.4.2
 chromadb==0.5.23
 openai==1.50.0
+httpx==0.27.2
 python-dotenv==1.0.1
