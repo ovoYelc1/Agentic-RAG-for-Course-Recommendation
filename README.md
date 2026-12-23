@@ -2,7 +2,7 @@
 
 **AI-powered Course Recommendation and Retrieval Service**
 
-> 想快速展示核心能力时，直接使用 [`mvp/`](mvp/README.md)：它包含一个 Vue 对话页、MySQL 示例课程、Chroma RAG、Redis 会话能力和 RabbitMQ 课程更新链路，不依赖原课堂系统的 Spring Boot 后端。
+> 从仓库根目录即可启动独立演示：Vue 对话页连接 `app/demo/` 中的 FastAPI 服务，使用本机 MySQL、Docker Redis 和 RabbitMQ，并保留 Chroma RAG 课程索引更新链路。
 
 ITCloud AI Service 是一个基于 Python 的课程问答与检索服务。它以 FastAPI 提供 HTTP/SSE 接口，通过 Agent 编排、课程 RAG 检索、会话记忆和缓存，为课程查询、课程推荐以及相关技术问答提供服务。
 
@@ -192,6 +192,43 @@ AI 服务当前使用 `BACKEND_REDIS_DB` 查询后端 JWT 登出黑名单。该�
 生产网关应根据部署要求限制健康检查和文档端点的访问，或关闭不需要公开的文档。
 
 ## 启动服务
+
+### 演示客服
+
+演示客服使用本机 MySQL，不会再拉起第二个 MySQL 容器。先在根目录创建 `.env`：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+填写本机 MySQL 中可连接的账号、密码，并确保账号可创建/写入 `itcloud_mvp` 数据库。启动：
+
+```powershell
+docker compose up --build
+```
+
+打开 <http://localhost:15173>。后端健康检查和 API 位于 `http://localhost:18000`；RabbitMQ 管理页位于 `http://localhost:15672`。
+
+课程数据首次启动时会写入 30 条演示课程，并建立 Chroma 索引。修改课程并发布 RabbitMQ 更新事件：
+
+```powershell
+docker compose exec backend python app/demo/scripts/update_course.py `
+  --course-id 1 `
+  --price 39 `
+  --description "更新后的 Python 入门课程，增加项目实战章节"
+```
+
+如果本机 MySQL 尚未创建数据库，先用有权限的管理员账号创建：
+
+```sql
+CREATE DATABASE itcloud_mvp CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+演示服务代码位于 [`app/demo/`](app/demo/)，页面位于 [`frontend/`](frontend/)。
+
+### 原 AI 服务
+
+以下命令启动仓库原有的 AI 服务进程：
 
 从仓库根目录运行：
 

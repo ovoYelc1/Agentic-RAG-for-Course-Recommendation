@@ -30,6 +30,8 @@ ENV/
 .env
 .env.*
 !.env.example
+node_modules/
+frontend/dist/
 
 # 测试
 .test-deps/

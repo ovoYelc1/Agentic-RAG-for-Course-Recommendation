@@ -3,10 +3,10 @@ import asyncio
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))))
 
-from app.mq import publish_event
-from app.seed import update_course
+from app.demo.mq import publish_event
+from app.demo.seed import update_course
 
 
 def main():

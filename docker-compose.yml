@@ -1,20 +1,4 @@
 services:
-  mysql:
-    image: mysql:8.4
-    environment:
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-itcloud_mvp}
-      MYSQL_USER: ${MYSQL_USER:-itcloud}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-itcloud}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
-    volumes:
-      - mysql_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u$${MYSQL_USER} -p$${MYSQL_PASSWORD}"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
   redis:
     image: redis:7-alpine
     volumes:
@@ -41,17 +25,18 @@ services:
       retries: 20
 
   backend:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: app/demo/Dockerfile
     env_file: .env
     environment:
       PYTHONUNBUFFERED: "1"
+      MYSQL_HOST: host.docker.internal
     volumes:
       - chroma_data:/data/chroma
     ports:
-      - "8000:8000"
+      - "18000:8000"
     depends_on:
-      mysql:
-        condition: service_healthy
       redis:
         condition: service_healthy
       rabbitmq:
@@ -65,13 +50,12 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "5173:80"
+      - "15173:80"
     depends_on:
       backend:
         condition: service_healthy
 
 volumes:
-  mysql_data:
   redis_data:
   rabbitmq_data:
   chroma_data:
