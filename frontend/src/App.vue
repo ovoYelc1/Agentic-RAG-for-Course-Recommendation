@@ -57,6 +57,7 @@ async function send() {
     const decoder = new TextDecoder()
     let buffer = ''
     let completed = false
+    let pendingCourses = []
     const handleFrame = (frame) => {
       const data = frame
         .split(/\r?\n/)
@@ -66,13 +67,14 @@ async function send() {
       if (!data) return
 
       const event = JSON.parse(data)
-      if (event.type === 'courses') current.courses = event.data || []
+      if (event.type === 'courses') pendingCourses = event.data || []
       if (event.type === 'chunk') {
         current.content += event.data || ''
         current.pending = false
         scrollBottom()
       }
       if (event.type === 'done') {
+        current.courses = pendingCourses
         current.pending = false
         completed = true
       }
