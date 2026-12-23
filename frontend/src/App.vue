@@ -41,7 +41,7 @@ async function send() {
   loading.value = true
   await scrollBottom()
   try {
-    const response = await fetch('/api/chat', {
+    const response = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: text, session_id: sessionId }),
@@ -50,13 +50,51 @@ async function send() {
       const detail = await response.json().catch(() => ({}))
       throw new Error(detail.detail || `请求失败（${response.status}）`)
     }
-    const result = await response.json()
     const current = messages.value[messages.value.length - 1]
-    current.content = result.answer
-    current.courses = result.courses || []
-    current.pending = false
+    if (!response.body) throw new Error('浏览器无法读取流式响应')
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let completed = false
+    const handleFrame = (frame) => {
+      const data = frame
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trimStart())
+        .join('\n')
+      if (!data) return
+
+      const event = JSON.parse(data)
+      if (event.type === 'courses') current.courses = event.data || []
+      if (event.type === 'chunk') {
+        current.content += event.data || ''
+        current.pending = false
+        scrollBottom()
+      }
+      if (event.type === 'done') {
+        current.pending = false
+        completed = true
+      }
+      if (event.type === 'error') throw new Error(event.data || '服务暂时不可用')
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop() || ''
+      frames.forEach(handleFrame)
+      if (done) break
+    }
+    if (buffer.trim()) handleFrame(buffer)
+    if (!completed) throw new Error('流式响应意外结束，请重试')
   } catch (err) {
-    messages.value.pop()
+    const current = messages.value[messages.value.length - 1]
+    if (current?.role === 'assistant' && current.pending) {
+      if (current.content) current.pending = false
+      else messages.value.pop()
+    }
     error.value = err.message || '服务暂时不可用'
   } finally {
     loading.value = false

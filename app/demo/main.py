@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import CHROMA_PATH, DEMO_ACCESS_KEY
-from .llm import answer
+from .llm import answer, stream_answer
 from .mq import consume_events
 from .rag import CourseRAG
 from .redis_store import (
@@ -189,6 +189,10 @@ async def chat_stream(
     if not await check_rate_limit(client_id):
         raise HTTPException(status_code=429, detail="请求太频繁，请稍后再试")
 
+    def event(event_type: str, data) -> str:
+        payload = json.dumps({"type": event_type, "data": data}, ensure_ascii=False)
+        return f"data: {payload}\n\n"
+
     async def events():
         try:
             intent = _intent(payload.message)
@@ -199,45 +203,60 @@ async def chat_stream(
             }
             cache_key = f"{intent}|{payload.message}|{filters}"
             result = await get_cached(payload.session_id, cache_key)
-            if not result:
-                courses = []
-                if intent == "course_recommend":
-                    courses = await asyncio.to_thread(
-                        rag.search,
-                        payload.message,
-                        filters["category"],
-                        filters["level"],
-                        filters["max_price"],
-                        5,
-                    )
-                history = await get_history(payload.session_id)
-                text = await answer(payload.message, courses, history, intent)
-                result = {
-                    "answer": text,
-                    "courses": [
-                        {
-                            **course,
-                            "match_reason": "符合你的分类、难度或预算条件，并通过 RAG 检索排序。",
-                        }
-                        for course in courses
-                    ],
-                    "intent": intent,
-                    "filters": filters,
+            yield event("intent", intent)
+            if result:
+                yield event("courses", result["courses"])
+                yield event("chunk", result["answer"])
+                yield event("done", "")
+                return
+
+            courses = []
+            if intent == "course_recommend":
+                courses = await asyncio.to_thread(
+                    rag.search,
+                    payload.message,
+                    filters["category"],
+                    filters["level"],
+                    filters["max_price"],
+                    5,
+                )
+            formatted_courses = [
+                {
+                    **course,
+                    "match_reason": "符合你的分类、难度或预算条件，并通过 RAG 检索排序。",
                 }
-                await append_history(payload.session_id, "user", payload.message)
-                await append_history(payload.session_id, "assistant", text)
-                await set_cached(payload.session_id, cache_key, result)
-            yield f"data: {{\"type\":\"intent\",\"data\":\"{result['intent']}\"}}\n\n"
-            yield f"data: {{\"type\":\"courses\",\"data\":{json.dumps(result['courses'], ensure_ascii=False)}}}\n\n"
-            yield f"data: {{\"type\":\"chunk\",\"data\":{json.dumps(result['answer'], ensure_ascii=False)}}}\n\n"
-            yield "data: {\"type\":\"done\",\"data\":\"\"}\n\n"
+                for course in courses
+            ]
+            yield event("courses", formatted_courses)
+
+            history = await get_history(payload.session_id)
+            chunks = []
+            async for chunk in stream_answer(payload.message, courses, history, intent):
+                chunks.append(chunk)
+                yield event("chunk", chunk)
+
+            text = "".join(chunks).strip()
+            result = {
+                "answer": text,
+                "courses": formatted_courses,
+                "intent": intent,
+                "filters": filters,
+            }
+            await append_history(payload.session_id, "user", payload.message)
+            await append_history(payload.session_id, "assistant", text)
+            await set_cached(payload.session_id, cache_key, result)
+            yield event("done", "")
         except HTTPException as exc:
-            yield f"data: {{\"type\":\"error\",\"data\":{json.dumps(exc.detail, ensure_ascii=False)}}}\n\n"
+            yield event("error", exc.detail)
         except Exception:
             logger.exception("stream failed")
-            yield "data: {\"type\":\"error\",\"data\":\"服务暂时不可用，请稍后重试\"}\n\n"
+            yield event("error", "服务暂时不可用，请稍后重试")
 
-    return StreamingResponse(events(), media_type="text/event-stream")
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/history")

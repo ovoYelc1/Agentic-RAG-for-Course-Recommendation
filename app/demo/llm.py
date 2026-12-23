@@ -25,6 +25,7 @@ async def answer(
     history: list[dict],
     intent: str = "course_recommend",
 ) -> str:
+    messages = _messages(query, courses, history)
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
         return _fallback(query, courses, intent)
@@ -32,11 +33,59 @@ async def answer(
         api_key=api_key,
         base_url=os.getenv("OPENAI_BASE_URL") or None,
     )
+    response = await client.chat.completions.create(
+        model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
+        messages=messages,
+        temperature=0.2,
+        max_tokens=500,
+        timeout=30,
+    )
+    return (response.choices[0].message.content or "").strip() or _fallback(query, courses, intent)
+
+
+async def stream_answer(
+    query: str,
+    courses: list[dict],
+    history: list[dict],
+    intent: str = "course_recommend",
+):
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        yield _fallback(query, courses, intent)
+        return
+
+    client = AsyncOpenAI(
+        api_key=api_key,
+        base_url=os.getenv("OPENAI_BASE_URL") or None,
+    )
+    streamed_text = ""
+    async with client:
+        response = await client.chat.completions.create(
+            model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
+            messages=_messages(query, courses, history),
+            temperature=0.2,
+            max_tokens=500,
+            timeout=30,
+            stream=True,
+        )
+        async for event in response:
+            if not event.choices:
+                continue
+            content = event.choices[0].delta.content
+            if content:
+                streamed_text += content
+                yield content
+
+    if not streamed_text.strip():
+        yield _fallback(query, courses, intent)
+
+
+def _messages(query: str, courses: list[dict], history: list[dict]) -> list[dict]:
     context = "\n".join(
         f"- {course['title']} | {course['category']} | {course['level']} | ¥{course['price']}: {course['description']}"
         for course in courses
     ) or "没有符合硬条件的课程。"
-    messages = [
+    return [
         {
             "role": "system",
             "content": (
@@ -52,11 +101,3 @@ async def answer(
             "content": f"用户问题：{query}\n课程上下文：\n{context}",
         },
     ]
-    response = await client.chat.completions.create(
-        model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
-        messages=messages,
-        temperature=0.2,
-        max_tokens=500,
-        timeout=30,
-    )
-    return (response.choices[0].message.content or "").strip() or _fallback(query, courses, intent)
