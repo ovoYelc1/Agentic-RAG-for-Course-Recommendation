@@ -15,7 +15,7 @@ services:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-itcloud}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-itcloud}
     ports:
-      - "15672:15672"
+      - "127.0.0.1:15673:15672"
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:

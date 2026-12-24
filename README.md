@@ -207,7 +207,7 @@ Copy-Item .env.example .env
 docker compose up --build
 ```
 
-打开 <http://localhost:15173>。后端健康检查和 API 位于 `http://localhost:18000`；RabbitMQ 管理页位于 `http://localhost:15672`。
+打开 <http://localhost:15173>。后端健康检查和 API 位于 `http://localhost:18000`；RabbitMQ 管理页仅本机可访问，地址为 `http://127.0.0.1:15673`。
 
 课程数据首次启动时会写入 30 条演示课程，并建立 Chroma 索引。修改课程并发布 RabbitMQ 更新事件：
 
