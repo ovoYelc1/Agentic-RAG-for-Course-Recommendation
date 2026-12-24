@@ -2,13 +2,62 @@
 
 **AI-powered Course Recommendation and Retrieval Service**
 
-> 从仓库根目录即可启动独立演示：Vue 对话页连接 `app/demo/` 中的 FastAPI 服务，使用本机 MySQL、Docker Redis 和 RabbitMQ，并保留 Chroma RAG 课程索引更新链路。
+> 想直接体验 Vue 对话页？从[演示客服启动说明](#演示客服)开始。MVP 与原 AI 服务是两个独立入口。
 
 ITCloud AI Service 是一个基于 Python 的课程问答与检索服务。它以 FastAPI 提供 HTTP/SSE 接口，通过 Agent 编排、课程 RAG 检索、会话记忆和缓存，为课程查询、课程推荐以及相关技术问答提供服务。
 
-本仓库是独立发布副本。在线服务运行时主要依赖 Chroma、Redis、RabbitMQ、OpenAI 兼容的 LLM API，以及本地 Hugging Face Embedding/Reranker 模型；在线请求不会直接连接业务 MySQL。
+## MVP 演示架构
 
-## 主要功能
+根目录 `docker-compose.yml` 启动 Vue/Nginx、FastAPI、Redis 和 RabbitMQ。ChromaDB 嵌入在 MVP 后端中，课程主数据来自宿主机 MySQL，模型通过 OpenAI 兼容 API 调用。
+
+```mermaid
+flowchart TB
+    Browser["用户浏览器"] --> Frontend["Vue 对话页 / Nginx<br/>:15173"]
+    Frontend -->|转发请求，关闭 SSE 响应缓冲| Backend["FastAPI MVP 后端<br/>app.demo.main · :18000"]
+    Backend --> Redis[("Redis<br/>会话历史 / 限流 / 答案缓存")]
+    Backend --> Chroma[("内嵌 ChromaDB<br/>RAG 课程索引")]
+    Backend -->|初始化与索引同步| MySQL[("宿主机 MySQL<br/>courses 课程主数据")]
+    Backend -->|后台消费课程事件| RabbitMQ["RabbitMQ<br/>管理页 127.0.0.1:15673"]
+    Backend -->|流式模型调用| LLM["OpenAI 兼容模型 API"]
+```
+
+### 聊天请求流程
+
+```mermaid
+flowchart TB
+    Request["Vue 发起 POST /api/chat/stream"] --> Rules["访问检查、Redis 限流<br/>本地规则识别意图和筛选条件"]
+    Rules --> Cache{"当前会话的回答缓存命中？"}
+    Cache -->|命中| Replay["直接回放缓存，不调用模型<br/>短回答整段发送，长回答分段发送"]
+    Cache -->|未命中| Recommend{"是课程推荐？"}
+    Recommend -->|是| Search["Chroma RAG 检索<br/>按分类、难度、预算筛选"]
+    Recommend -->|否| History["读取 Redis 会话历史"]
+    Search --> History
+    History --> Model["模型生成片段，后端即时转发 SSE"]
+    Model --> Save["生成结束后写入 Redis 历史和回答缓存"]
+    Replay --> Done["发送 done 事件"]
+    Save --> Done
+    Done --> Cards["Vue 在完整回答下方显示课程卡片（如有）"]
+```
+
+MVP 的 SSE 使用标准 `data:` 帧，每帧 JSON 包含 `type` 和 `data`。Vue 通过 `fetch` 读取 POST 响应流：收到 `chunk` 就追加回答，收到 `courses` 先暂存，收到 `done` 再显示卡片；异常时由 `error` 事件报告。缓存回答不超过 24 个字符时直接显示，较长回答按最多 8 个字符一段回放，片段间隔约 25 毫秒。未配置模型 Key 时，后端使用本地兜底回答。
+
+### 课程更新流程
+
+```mermaid
+flowchart TB
+    Edit["运行演示课程更新脚本"] --> Write["写入 MySQL 课程主数据"]
+    Write --> Queue["发布 course.update 或 course.delete 到 RabbitMQ"]
+    Queue --> Consumer["FastAPI 后台消费者<br/>按课程 ID 重新读取 MySQL"]
+    Consumer --> Index["更新或移除 Chroma 课程索引"]
+    Index --> Invalidate["清除 Redis MVP 回答缓存"]
+    Consumer -->|处理失败| DeadLetter["发送到死信队列"]
+```
+
+MVP 启动时会从 MySQL 重建课程索引；运行期间由上述事件触发增量更新。RabbitMQ 不参与每次聊天，MVP 也没有监听直接修改 MySQL 的变更。
+
+## 原 AI 服务功能
+
+原 AI 服务入口为 `app.main:app`，主要依赖外部 Chroma、Redis、RabbitMQ、OpenAI 兼容模型 API，以及本地 Hugging Face Embedding/Reranker 模型；在线请求不直接连接业务 MySQL。
 
 - **Agent 编排**：根据请求类型在 FAQ、结构化课程检索、LLM 工具循环和通用回答之间选择处理路径。
 - **意图识别与上下文管理**：使用本地规则提取课程分类、难度、预算、技术关键词和会话槽位。
@@ -20,11 +69,11 @@ ITCloud AI Service 是一个基于 Python 的课程问答与检索服务。它�
 - **可选联网搜索**：支持 Tavily、SerpAPI、Serper；未配置搜索 Key 时回退到 DuckDuckGo HTML 搜索。
 - **鉴权与限流**：生产模式支持网关服务令牌、用户 JWT、JWT 黑名单、每分钟频率限制和单用户并发限制。
 
-## 系统架构
+## 原 AI 服务架构
 
 ```mermaid
 flowchart TB
-    User["用户消息"] --> API["FastAPI API<br/>/api/ai/chat 或 /stream"]
+    User["用户消息"] --> API["FastAPI API<br/>/api/ai/chat 或 /api/ai/chat/stream"]
     API --> Auth["鉴权与限流"]
     Auth --> Context["Context Manager<br/>hint_intent · 抽取参数 · 合并槽位与历史<br/>生成 QueryContext"]
     Context --> Identity["缓存身份归一化<br/>prepare_cache_identity()"]
@@ -33,18 +82,15 @@ flowchart TB
     Cache -->|命中| Replay["缓存回放<br/>JSON 直接返回 / 流式按约 32 字切块"]
     Cache -->|未命中或 cache_skip| Router["Request Router<br/>纯 Python 规则 · 零 LLM"]
 
-    subgraph Paths["四路执行（由 Request Router 选择其一）"]
-        direction LR
-        FAQ["FAQ<br/>tools=None · 政策事实内联直答"]
-        Structured["STRUCTURED_COURSE_SEARCH<br/>结构化快查 → Validator → 模板直出"]
-        AgentCourse["AGENT_COURSE<br/>工具循环 → 两道兜底 → Validator"]
-        General["GENERAL_LLM<br/>无工具直答；必要时 rescue"]
-        FAQ ~~~ Structured ~~~ AgentCourse ~~~ General
-    end
-
-    Router --> Paths
+    Router --> FAQ["FAQ<br/>tools=None · 政策事实内联直答"]
+    Router --> Structured["STRUCTURED_COURSE_SEARCH<br/>结构化快查 → Validator → 模板直出"]
+    Router --> AgentCourse["AGENT_COURSE<br/>工具循环 → 两道兜底 → Validator"]
+    Router --> General["GENERAL_LLM<br/>无工具直答；必要时 rescue"]
     Replay --> Finish["统一收尾<br/>append_history · bump_clarify · set_cache(1h)<br/>返回 JSON / done"]
-    Paths --> Finish
+    FAQ --> Finish
+    Structured --> Finish
+    AgentCourse --> Finish
+    General --> Finish
     Finish --> Next["下一条消息回到起点"]
 ```
 
@@ -82,10 +128,13 @@ flowchart TB
 │   ├── agent/       # Agent 编排、工具、请求路由和课程推荐
 │   ├── api/         # FastAPI 路由
 │   ├── core/        # 鉴权、JWT 黑名单和限流
+│   ├── demo/        # 独立 MVP 后端与课程更新脚本
 │   ├── mq/          # RabbitMQ 课程事件消费者与定时重建
 │   ├── models/      # Pydantic 请求/响应模型
 │   ├── rag/         # Chroma、Embedding、BM25、RRF、Reranker 和语料导入
 │   └── services/    # Redis 缓存、记忆、槽位、FAQ、联网搜索和指标
+├── frontend/        # Vue MVP 对话页与 Nginx 配置
+├── docker-compose.yml  # 独立 MVP 编排
 ├── Dockerfile
 ├── requirements.txt
 ├── .env.example
@@ -96,7 +145,7 @@ flowchart TB
 
 
 
-## 环境要求
+## 原 AI 服务环境要求
 
 - Python 3.11（Dockerfile 使用 `python:3.11-slim`）
 - 一个可访问的 Redis 服务
@@ -201,18 +250,18 @@ AI 服务当前使用 `BACKEND_REDIS_DB` 查询后端 JWT 登出黑名单。该�
 Copy-Item .env.example .env
 ```
 
-填写本机 MySQL 中可连接的账号、密码，并确保账号可创建/写入 `itcloud_mvp` 数据库。启动：
+填写本机 MySQL 的账号、密码和 `MYSQL_DATABASE`（默认 `itcloud_mvp`）。数据库需事先存在，账号需要在其中建表和读写的权限。MVP 的 `.env` 中应设置 `REDIS_HOST=redis`、`RABBITMQ_HOST=rabbitmq`，并为 RabbitMQ 配置独立密码。要使用真实模型流式输出，再填写 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `LLM_MODEL`。启动或重新部署：
 
 ```powershell
-docker compose up --build
+docker compose -p itcloud-mvp up --build -d --wait
 ```
 
 打开 <http://localhost:15173>。后端健康检查和 API 位于 `http://localhost:18000`；RabbitMQ 管理页仅本机可访问，地址为 `http://127.0.0.1:15673`。
 
-课程数据首次启动时会写入 30 条演示课程，并建立 Chroma 索引。修改课程并发布 RabbitMQ 更新事件：
+课程表为空时会写入 30 条演示课程，并建立 Chroma 索引。修改课程并发布 RabbitMQ 更新事件：
 
 ```powershell
-docker compose exec backend python app/demo/scripts/update_course.py `
+docker compose -p itcloud-mvp exec backend python app/demo/scripts/update_course.py `
   --course-id 1 `
   --price 39 `
   --description "更新后的 Python 入门课程，增加项目实战章节"
@@ -257,9 +306,9 @@ python -c "from app.rag.ingest import ingest_from_corpus; print(ingest_from_corp
 - 当前工作目录是仓库根目录；
 - 你明确知道该命令会向 Chroma 集合 `itcloud_courses` 写入演示索引。
 
-## API 使用
+## 原 AI 服务 API
 
-API 路由统一位于 `/api/ai`。当 `AI_REQUIRE_AUTH=false` 时可用于本地受控调试；生产环境请按上文提供双层鉴权请求头。
+以下是原 AI 服务的 `/api/ai` 路由。MVP 页面使用 `/api/chat/stream`，两者的流式帧格式不同。当 `AI_REQUIRE_AUTH=false` 时，原 AI 服务可用于本地受控调试；生产环境请按上文提供双层鉴权请求头。
 
 ### 非流式对话
 
@@ -356,9 +405,9 @@ GET /api/ai/recommend?query=我想学Python入门&limit=3&category=data
 | `GET` | `/health` | 容器存活探测 | 否 |
 | `GET` | `/health/ready` | Embedding 预热就绪探测，未就绪时返回 503 | 否 |
 
-## Docker 部署
+## 原 AI 服务 Docker 部署
 
-当前仓库只有 `Dockerfile`，没有 `docker-compose.yml`。因此 Redis、RabbitMQ、ChromaDB、模型缓存和后端 API 必须由外部环境提供，不能把 Compose 编排描述为本项目已经实现的功能。
+根目录的 `Dockerfile` 构建原 AI 服务，Redis、RabbitMQ、ChromaDB、模型缓存和后端 API 需由外部环境提供。根目录的 `docker-compose.yml` 则用于部署独立 MVP，见[演示客服](#演示客服)。
 
 构建镜像：
 
@@ -387,7 +436,7 @@ Dockerfile 的实际行为：
 
 容器内的 `localhost` 指向容器自身。使用容器网络运行 Redis、RabbitMQ 或 Chroma 时，应把 `.env` 中的主机名改为对应服务名。当前 Dockerfile 不会自动下载 Embedding/Reranker 模型；请通过镜像内容或模型缓存卷准备离线模型。
 
-## 注意事项与限制
+## 原 AI 服务注意事项与限制
 
 - 这是一个依赖外部服务的 AI 服务，不是开箱即用的单进程演示应用。
 - 在线课程检索依赖已经写入 Chroma 的课程索引；运行时不直接查询业务 MySQL。
