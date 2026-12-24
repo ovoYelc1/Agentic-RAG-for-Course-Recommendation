@@ -77,6 +77,26 @@ def _intent(message: str) -> str:
     return "generic"
 
 
+def _cached_answer_chunks(text: str, chunk_size: int = 8) -> list[str]:
+    words = re.findall(r"[A-Za-z0-9_]+|.", text, re.DOTALL)
+    chunks = []
+    current = ""
+    for word in words:
+        while len(word) > chunk_size:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(word[:chunk_size])
+            word = word[chunk_size:]
+        if current and len(current) + len(word) > chunk_size:
+            chunks.append(current)
+            current = ""
+        current += word
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 async def _ready() -> None:
     await asyncio.to_thread(init_database)
     count = await asyncio.to_thread(rag.rebuild)
@@ -206,7 +226,16 @@ async def chat_stream(
             yield event("intent", intent)
             if result:
                 yield event("courses", result["courses"])
-                yield event("chunk", result["answer"])
+                cached_answer = result["answer"]
+                chunks = (
+                    [cached_answer]
+                    if len(cached_answer) <= 24
+                    else _cached_answer_chunks(cached_answer)
+                )
+                for index, chunk in enumerate(chunks):
+                    if index:
+                        await asyncio.sleep(0.025)
+                    yield event("chunk", chunk)
                 yield event("done", "")
                 return
 
