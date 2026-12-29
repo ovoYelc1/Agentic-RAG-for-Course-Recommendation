@@ -94,6 +94,39 @@ flowchart TB
     Finish --> Next["下一条消息回到起点"]
 ```
 
+### 课程索引同步
+
+```mermaid
+flowchart TB
+    Java["Spring Boot 业务后端<br/>源码未公开"]
+    MQ["RabbitMQ<br/>课程变更事件"]
+
+    subgraph AI["本仓库 · Python AI 服务（FastAPI）"]
+        Consumer["课程事件消费者"]
+        Rebuild["定时重建任务<br/>主动 GET /api/internal/courses"]
+    end
+
+    Chroma[("Chroma<br/>课程向量索引")]
+
+    Java -->|"发布新增、更新、下架事件"| MQ
+    MQ -->|"投递事件"| Consumer
+    Consumer -->|"增量写入或移除"| Chroma
+    Java -.->|"返回已发布课程"| Rebuild
+    Rebuild -.->|"批量写入或更新"| Chroma
+
+    classDef backend fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+    classDef queue fill:#fff7ed,stroke:#c2410c,color:#7c2d12
+    classDef worker fill:#ecfeff,stroke:#0e7490,color:#164e63
+    classDef index fill:#ecfdf5,stroke:#047857,color:#064e3b
+    class Java backend
+    class MQ queue
+    class Consumer,Rebuild worker
+    class Chroma index
+```
+
+- **实线（增量同步）**：Spring Boot 发布课程变更事件，Python 消费后更新 Chroma。课程下架时移除对应索引。
+- **虚线（定时回源）**：Python 主动调用 Spring Boot 内部 API，拉取已发布课程并补建或更新索引。重建任务只写入 API 返回的课程，漏掉下架事件时，旧索引仍可能保留。
+
 ### 请求处理概览
 
 1. FastAPI 接收请求并执行鉴权、限流和会话 ID 归一化。
